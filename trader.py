@@ -2,9 +2,8 @@ import json
 from datamodel import OrderDepth, TradingState, Order
 
 # ── EMERALDS ──────────────────────────────────────────────────────────────────
-EMERALDS_FAIR           = 10_000   # stable fair value
-EMERALDS_LIMIT          = 50
-EMERALDS_PASSIVE_SPREAD = 2        # resting quotes this many ticks from fair value
+EMERALDS_FAIR  = 10_000   # price never deviates more than ±4 from this
+EMERALDS_LIMIT = 50       # position limit
 
 # ── TOMATOES ──────────────────────────────────────────────────────────────────
 TOMATOES_LIMIT          = 50
@@ -45,38 +44,45 @@ class Trader:
 
         return result, 0, json.dumps(memory)
 
-    # ── EMERALDS: fixed fair-value market making ───────────────────────────────
+    # ── EMERALDS: aggressive market making around fair value 10000 ───────────
 
     def _trade_emeralds(self, od: OrderDepth, position: int) -> list[Order]:
         orders: list[Order] = []
 
-        # Capacity ensures total buy (sell) volume never breaches the limit.
-        # Aggressive orders consume capacity first; passive gets the remainder.
-        buy_capacity  = max(0, EMERALDS_LIMIT - position)
-        sell_capacity = max(0, EMERALDS_LIMIT + position)
+        # How many units we can still buy or sell before hitting the ±50 limit.
+        # We deduct from these as we add orders so we never go over.
+        buy_capacity  = max(0, EMERALDS_LIMIT - position)   # e.g. pos=20 → can buy 30 more
+        sell_capacity = max(0, EMERALDS_LIMIT + position)   # e.g. pos=20 → can sell 70 more
 
-        # Aggressive: take any ask below fair value / hit any bid above it.
-        for ask_price in sorted(od.sell_orders):
-            if ask_price >= EMERALDS_FAIR or buy_capacity <= 0: break
+        # ── STEP 1A: buy everything offered below fair value ──────────────
+        # Walk ask levels cheapest-first. Any ask at 9999 or below is
+        # priced below our fair value of 10000 — free money, take it all.
+        for ask_price in sorted(od.sell_orders):            # cheapest ask first
+            if ask_price > 9999 or buy_capacity <= 0:
+                break                                       # nothing cheap left, or full
             qty = min(abs(od.sell_orders[ask_price]), buy_capacity)
             orders.append(Order("EMERALDS", ask_price, qty))
             buy_capacity -= qty
 
-        for bid_price in sorted(od.buy_orders, reverse=True):
-            if bid_price <= EMERALDS_FAIR or sell_capacity <= 0: break
+        # ── STEP 1B: sell everything bid above fair value ─────────────────
+        # Walk bid levels highest-first. Any bid at 10001 or above is
+        # pricing above our fair value — sell into it immediately.
+        for bid_price in sorted(od.buy_orders, reverse=True):  # highest bid first
+            if bid_price < 10001 or sell_capacity <= 0:
+                break
             qty = min(od.buy_orders[bid_price], sell_capacity)
-            orders.append(Order("EMERALDS", bid_price, -qty))
+            orders.append(Order("EMERALDS", bid_price, -qty))   # negative = sell
             sell_capacity -= qty
 
-        # Passive: resting quotes capture spread when bots cross to us.
+        # ── STEP 2: place passive orders with remaining capacity ──────────
+        # Post a resting bid at 9998 and a resting ask at 10002.
+        # These sit inside the ~16-tick spread (market bids ~9992, asks ~10008).
+        # Exchange bots cross to fill them, earning us 2 ticks on each side.
         if buy_capacity > 0:
-            orders.append(Order("EMERALDS",
-                                EMERALDS_FAIR - EMERALDS_PASSIVE_SPREAD,
-                                buy_capacity))
+            orders.append(Order("EMERALDS", 9998,  buy_capacity))
         if sell_capacity > 0:
-            orders.append(Order("EMERALDS",
-                                EMERALDS_FAIR + EMERALDS_PASSIVE_SPREAD,
-                                -sell_capacity))
+            orders.append(Order("EMERALDS", 10002, -sell_capacity))
+
         return orders
 
     # ── TOMATOES: EMA mean-reversion with momentum + position skew ────────────
