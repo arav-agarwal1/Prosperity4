@@ -2,9 +2,16 @@ import json
 from datamodel import OrderDepth, TradingState, Order
 
 
+# ── EMERALDS constants ────────────────────────────────────────────────────────
 EMERALDS_FAIR  = 10_000   # price never really leaves this value
 EMERALDS_LIMIT = 50       # max position in either direction
-PASSIVE_SPREAD = 2        # we post resting orders this many ticks from fair value
+EMERALDS_PASSIVE_SPREAD = 2  # we post resting orders this many ticks from fair value
+
+# ── TOMATOES constants ────────────────────────────────────────────────────────
+TOMATOES_LIMIT  = 50      # max position in either direction
+TOMATOES_PERIOD = 20      # EMA look-back period in iterations
+TOMATOES_ALPHA  = 2 / (TOMATOES_PERIOD + 1)   # EMA smoothing factor (~0.095)
+TOMATOES_PASSIVE_SPREAD = 1  # passive orders sit this many ticks from the EMA
 
 
 class Trader:
@@ -15,6 +22,8 @@ class Trader:
 
     def run(self, state: TradingState):
         # ── 1. Restore persisted state ────────────────────────────────────────
+        # traderData is echoed back to us by the exchange each iteration.
+        # We store a JSON dict so we can persist values like the TOMATOES EMA.
         memory = json.loads(state.traderData) if state.traderData else {}
 
         # ── 2. Trade each product ─────────────────────────────────────────────
@@ -25,6 +34,14 @@ class Trader:
                 state.order_depths["EMERALDS"],
                 state.position.get("EMERALDS", 0),
             )
+
+        if "TOMATOES" in state.order_depths:
+            orders, memory = self._trade_tomatoes(
+                state.order_depths["TOMATOES"],
+                state.position.get("TOMATOES", 0),
+                memory,
+            )
+            result["TOMATOES"] = orders
 
         # ── 3. Persist state for next tick ────────────────────────────────────
         memory["last_timestamp"] = state.timestamp
@@ -38,47 +55,105 @@ class Trader:
         orders: list[Order] = []
 
         # How much room do we have to buy / sell before hitting the position limit?
-        # buy_capacity  = how many more units we can buy  (goes to 0 at +50)
-        # sell_capacity = how many more units we can sell (goes to 0 at -50)
         buy_capacity  = EMERALDS_LIMIT - position
-        sell_capacity = EMERALDS_LIMIT + position   # position is negative when short
+        sell_capacity = EMERALDS_LIMIT + position   # positive even when position < 0
 
-        # ── Aggressive buys: take every ask BELOW fair value ──────────────────
-        # sell_orders uses negative quantities by exchange convention,
-        # so abs() gives the actual volume available at each level.
-        for ask_price in sorted(od.sell_orders):          # cheapest ask first
-            if ask_price >= EMERALDS_FAIR:
-                break                                     # nothing cheap left
-            if buy_capacity <= 0:
-                break                                     # position limit reached
-
-            available = abs(od.sell_orders[ask_price])
-            qty = min(available, buy_capacity)            # never exceed capacity
+        # Aggressive buys: take every ask BELOW fair value
+        for ask_price in sorted(od.sell_orders):        # cheapest first
+            if ask_price >= EMERALDS_FAIR or buy_capacity <= 0:
+                break
+            qty = min(abs(od.sell_orders[ask_price]), buy_capacity)
             orders.append(Order("EMERALDS", ask_price, qty))
             buy_capacity -= qty
 
-        # ── Aggressive sells: hit every bid ABOVE fair value ──────────────────
-        for bid_price in sorted(od.buy_orders, reverse=True):  # highest bid first
-            if bid_price <= EMERALDS_FAIR:
-                break                                     # nothing overpriced
-            if sell_capacity <= 0:
+        # Aggressive sells: hit every bid ABOVE fair value
+        for bid_price in sorted(od.buy_orders, reverse=True):   # highest first
+            if bid_price <= EMERALDS_FAIR or sell_capacity <= 0:
                 break
-
-            available = od.buy_orders[bid_price]
-            qty = min(available, sell_capacity)
-            orders.append(Order("EMERALDS", bid_price, -qty))  # negative = sell
+            qty = min(od.buy_orders[bid_price], sell_capacity)
+            orders.append(Order("EMERALDS", bid_price, -qty))
             sell_capacity -= qty
 
-        # ── Passive orders: post resting bids/asks around fair value ──────────
-        # These sit in the book and get filled whenever a bot crosses our price.
-        # We only post them if we still have capacity left after aggressive fills.
-        passive_bid = EMERALDS_FAIR - PASSIVE_SPREAD   # e.g. 9,998
-        passive_ask = EMERALDS_FAIR + PASSIVE_SPREAD   # e.g. 10,002
-
+        # Passive orders: resting bids/asks around fair value
         if buy_capacity > 0:
-            orders.append(Order("EMERALDS", passive_bid, buy_capacity))
-
+            orders.append(Order("EMERALDS",
+                                EMERALDS_FAIR - EMERALDS_PASSIVE_SPREAD,
+                                buy_capacity))
         if sell_capacity > 0:
-            orders.append(Order("EMERALDS", passive_ask, -sell_capacity))
+            orders.append(Order("EMERALDS",
+                                EMERALDS_FAIR + EMERALDS_PASSIVE_SPREAD,
+                                -sell_capacity))
 
         return orders
+
+    # ── TOMATOES strategy ─────────────────────────────────────────────────────
+
+    def _trade_tomatoes(
+        self,
+        od: OrderDepth,
+        position: int,
+        memory: dict,
+    ) -> tuple[list[Order], dict]:
+
+        orders: list[Order] = []
+
+        # ── Compute mid_price from the order book ──────────────────────────
+        # We need at least one bid and one ask to form a mid price.
+        if not od.buy_orders or not od.sell_orders:
+            return orders, memory
+
+        best_bid = max(od.buy_orders)
+        best_ask = min(od.sell_orders)
+        mid_price = (best_bid + best_ask) / 2
+
+        # ── Update the EMA ─────────────────────────────────────────────────
+        # On the very first iteration there is no previous EMA, so we
+        # seed it with the current mid price (a common initialisation choice).
+        prev_ema = memory.get("ema_tomatoes", mid_price)
+        ema = TOMATOES_ALPHA * mid_price + (1 - TOMATOES_ALPHA) * prev_ema
+        memory["ema_tomatoes"] = ema   # save for next iteration
+
+        # ── Debug output ───────────────────────────────────────────────────
+        print(
+            f"  TOMATOES | mid={mid_price:.1f}  ema={ema:.2f}  "
+            f"pos={position}  bid={best_bid}  ask={best_ask}"
+        )
+
+        # ── Position capacity ──────────────────────────────────────────────
+        buy_capacity  = TOMATOES_LIMIT - position
+        sell_capacity = TOMATOES_LIMIT + position
+
+        # ── Aggressive buys: take every ask below the EMA ─────────────────
+        # If the market is offering below our estimate of fair value, buy it.
+        for ask_price in sorted(od.sell_orders):        # cheapest ask first
+            if ask_price >= ema or buy_capacity <= 0:
+                break
+            qty = min(abs(od.sell_orders[ask_price]), buy_capacity)
+            orders.append(Order("TOMATOES", ask_price, qty))
+            buy_capacity -= qty
+            print(f"    -> aggressive BUY  {qty} @ {ask_price}  (ema={ema:.2f})")
+
+        # ── Aggressive sells: hit every bid above the EMA ──────────────────
+        # If the market is bidding above our estimate of fair value, sell it.
+        for bid_price in sorted(od.buy_orders, reverse=True):   # highest bid first
+            if bid_price <= ema or sell_capacity <= 0:
+                break
+            qty = min(od.buy_orders[bid_price], sell_capacity)
+            orders.append(Order("TOMATOES", bid_price, -qty))
+            sell_capacity -= qty
+            print(f"    -> aggressive SELL {qty} @ {bid_price}  (ema={ema:.2f})")
+
+        # ── Passive orders: resting quotes around the EMA ──────────────────
+        # We round to the nearest integer because prices must be ints.
+        passive_bid = round(ema) - TOMATOES_PASSIVE_SPREAD
+        passive_ask = round(ema) + TOMATOES_PASSIVE_SPREAD
+
+        if buy_capacity > 0:
+            orders.append(Order("TOMATOES", passive_bid, buy_capacity))
+            print(f"    -> passive  BID  {buy_capacity} @ {passive_bid}")
+
+        if sell_capacity > 0:
+            orders.append(Order("TOMATOES", passive_ask, -sell_capacity))
+            print(f"    -> passive  ASK  {sell_capacity} @ {passive_ask}")
+
+        return orders, memory
