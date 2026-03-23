@@ -4,15 +4,16 @@ from datamodel import OrderDepth, TradingState, Order
 # ── EMERALDS ──────────────────────────────────────────────────────────────────
 EMERALDS_FAIR  = 10_000   # price never deviates more than ±4 from this
 EMERALDS_LIMIT = 50       # position limit
+EMERALDS_PASSIVE_SPREAD = 3    # passive quote distance from fair value
 
 # ── TOMATOES ──────────────────────────────────────────────────────────────────
 TOMATOES_LIMIT         = 50
-TOMATOES_PERIOD        = 10                          # fast EMA — reacts within ~10 iterations
-TOMATOES_ALPHA         = 2 / (TOMATOES_PERIOD + 1)  # = 0.1818...
-TOMATOES_INV_SKEW      = 0.2   # skewed_fair = ema - position * 0.2
+TOMATOES_PERIOD        = 20                          # fast EMA — reacts within ~20 iterations
+TOMATOES_ALPHA         = 2 / (TOMATOES_PERIOD + 1)  # = 0.0952...
+TOMATOES_INV_SKEW      = 0.1   # skewed_fair = ema - position * skew
                                 # long 20 → fair drops 4 ticks (eager to sell)
                                 # short 20 → fair rises 4 ticks (eager to buy)
-TOMATOES_PASSIVE_SPREAD = 2    # passive quotes sit this many ticks from skewed_fair
+TOMATOES_PASSIVE_SPREAD = 3    # passive quotes sit this many ticks from skewed_fair
 
 
 def clamp_orders(orders, position, limit):
@@ -116,9 +117,9 @@ class Trader:
         # Bids at 9998 and asks at 10002 sit inside the ~16-tick spread.
         # Exchange bots cross to fill them, earning us 2 ticks each side.
         if buy_capacity > 0:
-            orders.append(Order("EMERALDS", 9998,  buy_capacity))
+            orders.append(Order("EMERALDS", EMERALDS_FAIR - EMERALDS_PASSIVE_SPREAD,  buy_capacity))
         if sell_capacity > 0:
-            orders.append(Order("EMERALDS", 10002, -sell_capacity))
+            orders.append(Order("EMERALDS", EMERALDS_FAIR + EMERALDS_PASSIVE_SPREAD, -sell_capacity))
 
         return orders
 
