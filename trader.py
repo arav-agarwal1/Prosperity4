@@ -15,6 +15,49 @@ TOMATOES_INV_SKEW      = 0.2   # skewed_fair = ema - position * 0.2
 TOMATOES_PASSIVE_SPREAD = 2    # passive quotes sit this many ticks from skewed_fair
 
 
+def clamp_orders(orders, position, limit):
+    """Ensure total buy/sell volume doesn't exceed position limits.
+    If it does, proportionally reduce order sizes."""
+    buy_orders = [o for o in orders if o.quantity > 0]
+    sell_orders = [o for o in orders if o.quantity < 0]
+
+    max_buy = limit - position
+    max_sell = limit + position
+
+    total_buy = sum(o.quantity for o in buy_orders)
+    total_sell = sum(-o.quantity for o in sell_orders)
+
+    # If total buy volume exceeds limit, scale down proportionally
+    if total_buy > max_buy:
+        if total_buy > 0:
+            scale = max_buy / total_buy
+            for o in buy_orders:
+                o.quantity = max(1, int(o.quantity * scale))
+
+    # If total sell volume exceeds limit, scale down proportionally
+    if total_sell > max_sell:
+        if total_sell > 0:
+            scale = max_sell / total_sell
+            for o in sell_orders:
+                o.quantity = min(-1, int(o.quantity * scale))
+
+    # Final check - remove any orders that would still violate
+    final_orders = []
+    running_buy = 0
+    running_sell = 0
+    for o in orders:
+        if o.quantity > 0:
+            if running_buy + o.quantity <= max_buy:
+                final_orders.append(o)
+                running_buy += o.quantity
+        elif o.quantity < 0:
+            if running_sell + (-o.quantity) <= max_sell:
+                final_orders.append(o)
+                running_sell += (-o.quantity)
+
+    return final_orders
+
+
 class Trader:
 
     def bid(self) -> int:
@@ -28,17 +71,16 @@ class Trader:
         result: dict[str, list[Order]] = {}
 
         if "EMERALDS" in state.order_depths:
-            result["EMERALDS"] = self._trade_emeralds(
-                state.order_depths["EMERALDS"],
-                state.position.get("EMERALDS", 0),
-            )
+            em_pos = state.position.get("EMERALDS", 0)
+            orders = self._trade_emeralds(state.order_depths["EMERALDS"], em_pos)
+            result["EMERALDS"] = clamp_orders(orders, em_pos, EMERALDS_LIMIT)
 
         if "TOMATOES" in state.order_depths:
-            result["TOMATOES"], memory = self._trade_tomatoes(
-                state.order_depths["TOMATOES"],
-                state.position.get("TOMATOES", 0),
-                memory,
+            tm_pos = state.position.get("TOMATOES", 0)
+            orders, memory = self._trade_tomatoes(
+                state.order_depths["TOMATOES"], tm_pos, memory,
             )
+            result["TOMATOES"] = clamp_orders(orders, tm_pos, TOMATOES_LIMIT)
 
         return result, 0, json.dumps(memory)
 
