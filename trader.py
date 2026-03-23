@@ -9,9 +9,12 @@ EMERALDS_PASSIVE_SPREAD = 2  # we post resting orders this many ticks from fair 
 
 # ── TOMATOES constants ────────────────────────────────────────────────────────
 TOMATOES_LIMIT  = 50      # max position in either direction
-TOMATOES_PERIOD = 20      # EMA look-back period in iterations
-TOMATOES_ALPHA  = 2 / (TOMATOES_PERIOD + 1)   # EMA smoothing factor (~0.095)
+TOMATOES_PERIOD = 100     # EMA look-back period — slow EMA acts as long-run fair value
+TOMATOES_ALPHA  = 2 / (TOMATOES_PERIOD + 1)   # EMA smoothing factor (~0.020)
 TOMATOES_PASSIVE_SPREAD = 1  # passive orders sit this many ticks from the EMA
+# Aggressive threshold: only take an ask if ask < EMA - AGGR_TICKS (and vice versa).
+# A value of 1 filters out fills right at the midpoint where edge is smallest.
+TOMATOES_AGGR_TICKS = 1
 
 
 class Trader:
@@ -132,20 +135,22 @@ class Trader:
         buy_capacity  = max(0, TOMATOES_LIMIT - position)
         sell_capacity = max(0, TOMATOES_LIMIT + position)
 
-        # ── Aggressive buys: take every ask below the EMA ─────────────────
-        # If the market is offering below our estimate of fair value, buy it.
+        # ── Aggressive buys: take every ask sufficiently below the EMA ───────
+        # Require ask < EMA - AGGR_TICKS to filter out fills at the midpoint
+        # where the edge is smallest.
+        buy_threshold = ema - TOMATOES_AGGR_TICKS
         for ask_price in sorted(od.sell_orders):        # cheapest ask first
-            if ask_price >= ema or buy_capacity <= 0:
+            if ask_price >= buy_threshold or buy_capacity <= 0:
                 break
             qty = min(abs(od.sell_orders[ask_price]), buy_capacity)
             orders.append(Order("TOMATOES", ask_price, qty))
             buy_capacity -= qty
             print(f"    -> aggressive BUY  {qty} @ {ask_price}  (ema={ema:.2f})")
 
-        # ── Aggressive sells: hit every bid above the EMA ──────────────────
-        # If the market is bidding above our estimate of fair value, sell it.
+        # ── Aggressive sells: hit every bid sufficiently above the EMA ─────
+        sell_threshold = ema + TOMATOES_AGGR_TICKS
         for bid_price in sorted(od.buy_orders, reverse=True):   # highest bid first
-            if bid_price <= ema or sell_capacity <= 0:
+            if bid_price <= sell_threshold or sell_capacity <= 0:
                 break
             qty = min(od.buy_orders[bid_price], sell_capacity)
             orders.append(Order("TOMATOES", bid_price, -qty))
