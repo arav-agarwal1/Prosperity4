@@ -3,18 +3,35 @@ from datamodel import OrderDepth, TradingState, Order
 
 
 # ── EMERALDS constants ────────────────────────────────────────────────────────
-EMERALDS_FAIR  = 10_000   # price never really leaves this value
-EMERALDS_LIMIT = 50       # max position in either direction
-EMERALDS_PASSIVE_SPREAD = 2  # we post resting orders this many ticks from fair value
+EMERALDS_FAIR           = 10_000
+EMERALDS_LIMIT          = 50
+EMERALDS_PASSIVE_SPREAD = 2
 
 # ── TOMATOES constants ────────────────────────────────────────────────────────
-TOMATOES_LIMIT  = 50      # max position in either direction
-TOMATOES_PERIOD = 100     # EMA look-back period — slow EMA acts as long-run fair value
-TOMATOES_ALPHA  = 2 / (TOMATOES_PERIOD + 1)   # EMA smoothing factor (~0.020)
-TOMATOES_PASSIVE_SPREAD = 1  # passive orders sit this many ticks from the EMA
-# Aggressive threshold: only take an ask if ask < EMA - AGGR_TICKS (and vice versa).
-# A value of 1 filters out fills right at the midpoint where edge is smallest.
-TOMATOES_AGGR_TICKS = 1
+TOMATOES_LIMIT          = 50
+TOMATOES_PERIOD         = 100     # slow EMA → long-run fair value
+TOMATOES_ALPHA          = 2 / (TOMATOES_PERIOD + 1)   # ≈ 0.020
+TOMATOES_AGGR_TICKS     = 1       # only fill if price is at least this far from EMA
+TOMATOES_PASSIVE_SPREAD = 1       # passive quotes this many ticks from fair value
+
+# Signal 2: Momentum
+# We track the last MOMENTUM_WINDOW mid prices and compute the average
+# price change per tick.  A positive momentum shifts both buy and sell
+# thresholds upward (follow the trend: more willing to buy, less to sell).
+MOMENTUM_WINDOW = 5
+MOMENTUM_WEIGHT = 2.0   # ticks of threshold shift per 1-tick/iter momentum
+
+# Signal 3: Position-aware thresholds
+# The further we are from flat, the more we shade thresholds to mean-revert.
+# Example: long 30, sens=0.05 → thresholds shift down by 30*0.05 = 1.5 ticks,
+# making sell triggers easier and buy triggers harder.
+POSITION_SENSITIVITY = 0.05   # threshold shift per unit of position
+
+# Signal 4: Inventory skew on passive quotes
+# When long, slide passive quotes downward to attract sellers.
+# Set to 0 — had no effect on this dataset (passive orders are resting and
+# rarely fill in backtesting); keep the knob for live tuning.
+INVENTORY_SKEW_MAX = 0.0   # max ticks of quote skew at full position
 
 
 class Trader:
@@ -24,12 +41,8 @@ class Trader:
         return 15
 
     def run(self, state: TradingState):
-        # ── 1. Restore persisted state ────────────────────────────────────────
-        # traderData is echoed back to us by the exchange each iteration.
-        # We store a JSON dict so we can persist values like the TOMATOES EMA.
         memory = json.loads(state.traderData) if state.traderData else {}
 
-        # ── 2. Trade each product ─────────────────────────────────────────────
         result: dict[str, list[Order]] = {}
 
         if "EMERALDS" in state.order_depths:
@@ -39,52 +52,40 @@ class Trader:
             )
 
         if "TOMATOES" in state.order_depths:
-            orders, memory = self._trade_tomatoes(
+            result["TOMATOES"], memory = self._trade_tomatoes(
                 state.order_depths["TOMATOES"],
                 state.position.get("TOMATOES", 0),
                 memory,
             )
-            result["TOMATOES"] = orders
 
-        # ── 3. Persist state for next tick ────────────────────────────────────
         memory["last_timestamp"] = state.timestamp
-        traderData = json.dumps(memory)
+        return result, 0, json.dumps(memory)
 
-        return result, 0, traderData
-
-    # ── EMERALDS strategy ─────────────────────────────────────────────────────
+    # ── EMERALDS ──────────────────────────────────────────────────────────────
 
     def _trade_emeralds(self, od: OrderDepth, position: int) -> list[Order]:
         orders: list[Order] = []
 
-        # Capacity = how many units we can still buy (or sell) before hitting ±LIMIT.
-        # Invariant: sum(buy qtys) <= buy_capacity  → position + total_buy  <= +LIMIT
-        #            sum(sell qtys) <= sell_capacity → position - total_sell >= -LIMIT
-        # Both capacities share a single counter that aggressive orders deduct from
-        # first; the passive order then uses whatever is left.  This guarantees the
-        # exchange pre-check never rejects either side.
-        # max(0, ...) is a defensive clamp in case position somehow exceeds the limit.
+        # Capacity invariant: sum(buy qtys) <= buy_capacity so that
+        # position + total_buy <= LIMIT (and symmetric for sells).
         buy_capacity  = max(0, EMERALDS_LIMIT - position)
         sell_capacity = max(0, EMERALDS_LIMIT + position)
 
-        # Aggressive buys: take every ask BELOW fair value
-        for ask_price in sorted(od.sell_orders):        # cheapest first
-            if ask_price >= EMERALDS_FAIR or buy_capacity <= 0:
-                break
+        # Aggressive: take anything mispriced vs fixed fair value
+        for ask_price in sorted(od.sell_orders):
+            if ask_price >= EMERALDS_FAIR or buy_capacity <= 0: break
             qty = min(abs(od.sell_orders[ask_price]), buy_capacity)
             orders.append(Order("EMERALDS", ask_price, qty))
             buy_capacity -= qty
 
-        # Aggressive sells: hit every bid ABOVE fair value
-        for bid_price in sorted(od.buy_orders, reverse=True):   # highest first
-            if bid_price <= EMERALDS_FAIR or sell_capacity <= 0:
-                break
+        for bid_price in sorted(od.buy_orders, reverse=True):
+            if bid_price <= EMERALDS_FAIR or sell_capacity <= 0: break
             qty = min(od.buy_orders[bid_price], sell_capacity)
             orders.append(Order("EMERALDS", bid_price, -qty))
             sell_capacity -= qty
 
-        # Passive orders: resting bids/asks around fair value
-        if buy_capacity > 0:
+        # Passive: rest at fair ± spread; filled by bots on the live exchange
+        if buy_capacity  > 0:
             orders.append(Order("EMERALDS",
                                 EMERALDS_FAIR - EMERALDS_PASSIVE_SPREAD,
                                 buy_capacity))
@@ -92,82 +93,90 @@ class Trader:
             orders.append(Order("EMERALDS",
                                 EMERALDS_FAIR + EMERALDS_PASSIVE_SPREAD,
                                 -sell_capacity))
-
         return orders
 
-    # ── TOMATOES strategy ─────────────────────────────────────────────────────
+    # ── TOMATOES ──────────────────────────────────────────────────────────────
 
     def _trade_tomatoes(
-        self,
-        od: OrderDepth,
-        position: int,
-        memory: dict,
+        self, od: OrderDepth, position: int, memory: dict
     ) -> tuple[list[Order], dict]:
 
-        orders: list[Order] = []
-
-        # ── Compute mid_price from the order book ──────────────────────────
-        # We need at least one bid and one ask to form a mid price.
         if not od.buy_orders or not od.sell_orders:
-            return orders, memory
+            return [], memory
 
         best_bid = max(od.buy_orders)
         best_ask = min(od.sell_orders)
-        mid_price = (best_bid + best_ask) / 2
+        bid_vol  = od.buy_orders[best_bid]
+        ask_vol  = abs(od.sell_orders[best_ask])
 
-        # ── Update the EMA ─────────────────────────────────────────────────
-        # On the very first iteration there is no previous EMA, so we
-        # seed it with the current mid price (a common initialisation choice).
-        prev_ema = memory.get("ema_tomatoes", mid_price)
-        ema = TOMATOES_ALPHA * mid_price + (1 - TOMATOES_ALPHA) * prev_ema
-        memory["ema_tomatoes"] = ema   # save for next iteration
+        # ── Signal 1: VWAP microprice ──────────────────────────────────────
+        # Weight each side by the opposite side's volume.
+        # More ask volume (more sellers) → price tilts toward bid (bearish).
+        # More bid volume (more buyers)  → price tilts toward ask (bullish).
+        total_vol = bid_vol + ask_vol
+        if total_vol > 0:
+            mid = (best_bid * ask_vol + best_ask * bid_vol) / total_vol
+        else:
+            mid = (best_bid + best_ask) / 2
 
-        # ── Debug output ───────────────────────────────────────────────────
-        print(
-            f"  TOMATOES | mid={mid_price:.1f}  ema={ema:.2f}  "
-            f"pos={position}  bid={best_bid}  ask={best_ask}"
-        )
+        # ── EMA fair value ─────────────────────────────────────────────────
+        prev_ema = memory.get("ema_tomatoes", mid)
+        ema      = TOMATOES_ALPHA * mid + (1 - TOMATOES_ALPHA) * prev_ema
+        memory["ema_tomatoes"] = ema
 
-        # ── Position capacity ──────────────────────────────────────────────
-        # Same invariant as EMERALDS: aggressive orders draw down first,
-        # passive order gets the remainder.  Total buy (or sell) across ALL
-        # orders in this tick is guaranteed <= capacity by construction.
+        # ── Signal 2: Momentum ─────────────────────────────────────────────
+        # Append mid to a rolling window; compute avg change per iteration.
+        history = memory.get("tm_history", [])
+        history.append(mid)
+        if len(history) > MOMENTUM_WINDOW:
+            history = history[-MOMENTUM_WINDOW:]
+        memory["tm_history"] = history
+
+        if len(history) >= MOMENTUM_WINDOW:
+            momentum = (history[-1] - history[0]) / MOMENTUM_WINDOW
+        else:
+            momentum = 0.0  # not enough data yet
+
+        # ── Signal 3: Position-aware thresholds ───────────────────────────
+        # If we're long, lower both thresholds: easier to sell, harder to buy.
+        # If we're short, raise both: easier to buy, harder to sell.
+        pos_adjustment = position * POSITION_SENSITIVITY
+        mom_adjustment = momentum * MOMENTUM_WEIGHT
+
+        # Threshold to BUY aggressively: buy if ask < buy_threshold
+        # Threshold to SELL aggressively: sell if bid > sell_threshold
+        buy_threshold  = ema - TOMATOES_AGGR_TICKS + mom_adjustment - pos_adjustment
+        sell_threshold = ema + TOMATOES_AGGR_TICKS + mom_adjustment - pos_adjustment
+
         buy_capacity  = max(0, TOMATOES_LIMIT - position)
         sell_capacity = max(0, TOMATOES_LIMIT + position)
 
-        # ── Aggressive buys: take every ask sufficiently below the EMA ───────
-        # Require ask < EMA - AGGR_TICKS to filter out fills at the midpoint
-        # where the edge is smallest.
-        buy_threshold = ema - TOMATOES_AGGR_TICKS
-        for ask_price in sorted(od.sell_orders):        # cheapest ask first
-            if ask_price >= buy_threshold or buy_capacity <= 0:
-                break
+        orders: list[Order] = []
+
+        for ask_price in sorted(od.sell_orders):
+            if ask_price >= buy_threshold or buy_capacity <= 0: break
             qty = min(abs(od.sell_orders[ask_price]), buy_capacity)
             orders.append(Order("TOMATOES", ask_price, qty))
             buy_capacity -= qty
-            print(f"    -> aggressive BUY  {qty} @ {ask_price}  (ema={ema:.2f})")
 
-        # ── Aggressive sells: hit every bid sufficiently above the EMA ─────
-        sell_threshold = ema + TOMATOES_AGGR_TICKS
-        for bid_price in sorted(od.buy_orders, reverse=True):   # highest bid first
-            if bid_price <= sell_threshold or sell_capacity <= 0:
-                break
+        for bid_price in sorted(od.buy_orders, reverse=True):
+            if bid_price <= sell_threshold or sell_capacity <= 0: break
             qty = min(od.buy_orders[bid_price], sell_capacity)
             orders.append(Order("TOMATOES", bid_price, -qty))
             sell_capacity -= qty
-            print(f"    -> aggressive SELL {qty} @ {bid_price}  (ema={ema:.2f})")
 
-        # ── Passive orders: resting quotes around the EMA ──────────────────
-        # We round to the nearest integer because prices must be ints.
-        passive_bid = round(ema) - TOMATOES_PASSIVE_SPREAD
-        passive_ask = round(ema) + TOMATOES_PASSIVE_SPREAD
+        # ── Signal 4: Inventory skew on passive quotes ─────────────────────
+        # Slide both passive quotes toward the side that reduces our position.
+        # Positive position → shift quotes down (encourage sales).
+        # INVENTORY_SKEW_MAX = 0 disables this; increase to activate.
+        skew        = (position / TOMATOES_LIMIT) * INVENTORY_SKEW_MAX
+        passive_mid = round(ema - skew)
+        passive_bid = passive_mid - TOMATOES_PASSIVE_SPREAD
+        passive_ask = passive_mid + TOMATOES_PASSIVE_SPREAD
 
-        if buy_capacity > 0:
-            orders.append(Order("TOMATOES", passive_bid, buy_capacity))
-            print(f"    -> passive  BID  {buy_capacity} @ {passive_bid}")
-
+        if buy_capacity  > 0:
+            orders.append(Order("TOMATOES", passive_bid,  buy_capacity))
         if sell_capacity > 0:
             orders.append(Order("TOMATOES", passive_ask, -sell_capacity))
-            print(f"    -> passive  ASK  {sell_capacity} @ {passive_ask}")
 
         return orders, memory
