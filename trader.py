@@ -2,54 +2,83 @@ import json
 from datamodel import OrderDepth, TradingState, Order
 
 
+EMERALDS_FAIR  = 10_000   # price never really leaves this value
+EMERALDS_LIMIT = 50       # max position in either direction
+PASSIVE_SPREAD = 2        # we post resting orders this many ticks from fair value
+
+
 class Trader:
 
     def bid(self) -> int:
-        # Required by Round 2 — the exchange calls this to get your bid fee.
-        # For the tutorial round it is ignored, but it must exist.
+        # Required by Round 2 — ignored in the tutorial round.
         return 15
 
     def run(self, state: TradingState):
-        # ── 1. Restore any data we saved from the previous iteration ─────────
-        # traderData is a plain string the exchange passes back to us each tick.
-        # We use JSON so we can store structured data (dicts, lists, etc.).
-        if state.traderData:
-            memory = json.loads(state.traderData)
-        else:
-            memory = {}   # first iteration — nothing stored yet
+        # ── 1. Restore persisted state ────────────────────────────────────────
+        memory = json.loads(state.traderData) if state.traderData else {}
 
-        # ── 2. Print the current order book for every product ─────────────────
-        # order_depths is a dict: { product_name: OrderDepth }
-        # OrderDepth has:
-        #   buy_orders  → { price: quantity }  (positive quantities)
-        #   sell_orders → { price: quantity }  (negative quantities, exchange convention)
-        print(f"=== timestamp {state.timestamp} ===")
-        for product, od in state.order_depths.items():
-            best_bid = max(od.buy_orders)  if od.buy_orders  else None
-            best_ask = min(od.sell_orders) if od.sell_orders else None
-            position = state.position.get(product, 0)
-            print(
-                f"  {product}: "
-                f"best_bid={best_bid}  best_ask={best_ask}  "
-                f"position={position}"
-            )
-
-        # ── 3. Build the orders dict ──────────────────────────────────────────
-        # result maps each product we want to trade → list of Order objects.
-        # Order(symbol, price, quantity):
-        #   quantity > 0  →  buy order
-        #   quantity < 0  →  sell order
-        # An empty dict means "do nothing this tick".
+        # ── 2. Trade each product ─────────────────────────────────────────────
         result: dict[str, list[Order]] = {}
 
-        # ── 4. Save anything we want to remember for next tick ────────────────
-        # Whatever we put in memory will arrive back in state.traderData next
-        # iteration.  Keep it small — the exchange has a size limit.
+        if "EMERALDS" in state.order_depths:
+            result["EMERALDS"] = self._trade_emeralds(
+                state.order_depths["EMERALDS"],
+                state.position.get("EMERALDS", 0),
+            )
+
+        # ── 3. Persist state for next tick ────────────────────────────────────
         memory["last_timestamp"] = state.timestamp
         traderData = json.dumps(memory)
 
-        # ── 5. Return the three required values ──────────────────────────────
-        # result      — our orders (empty for now)
-        # conversions — number of conversion requests (0 = none, tutorial only)
-        # traderData  — string the exchange echoes back next tick
         return result, 0, traderData
+
+    # ── EMERALDS strategy ─────────────────────────────────────────────────────
+
+    def _trade_emeralds(self, od: OrderDepth, position: int) -> list[Order]:
+        orders: list[Order] = []
+
+        # How much room do we have to buy / sell before hitting the position limit?
+        # buy_capacity  = how many more units we can buy  (goes to 0 at +50)
+        # sell_capacity = how many more units we can sell (goes to 0 at -50)
+        buy_capacity  = EMERALDS_LIMIT - position
+        sell_capacity = EMERALDS_LIMIT + position   # position is negative when short
+
+        # ── Aggressive buys: take every ask BELOW fair value ──────────────────
+        # sell_orders uses negative quantities by exchange convention,
+        # so abs() gives the actual volume available at each level.
+        for ask_price in sorted(od.sell_orders):          # cheapest ask first
+            if ask_price >= EMERALDS_FAIR:
+                break                                     # nothing cheap left
+            if buy_capacity <= 0:
+                break                                     # position limit reached
+
+            available = abs(od.sell_orders[ask_price])
+            qty = min(available, buy_capacity)            # never exceed capacity
+            orders.append(Order("EMERALDS", ask_price, qty))
+            buy_capacity -= qty
+
+        # ── Aggressive sells: hit every bid ABOVE fair value ──────────────────
+        for bid_price in sorted(od.buy_orders, reverse=True):  # highest bid first
+            if bid_price <= EMERALDS_FAIR:
+                break                                     # nothing overpriced
+            if sell_capacity <= 0:
+                break
+
+            available = od.buy_orders[bid_price]
+            qty = min(available, sell_capacity)
+            orders.append(Order("EMERALDS", bid_price, -qty))  # negative = sell
+            sell_capacity -= qty
+
+        # ── Passive orders: post resting bids/asks around fair value ──────────
+        # These sit in the book and get filled whenever a bot crosses our price.
+        # We only post them if we still have capacity left after aggressive fills.
+        passive_bid = EMERALDS_FAIR - PASSIVE_SPREAD   # e.g. 9,998
+        passive_ask = EMERALDS_FAIR + PASSIVE_SPREAD   # e.g. 10,002
+
+        if buy_capacity > 0:
+            orders.append(Order("EMERALDS", passive_bid, buy_capacity))
+
+        if sell_capacity > 0:
+            orders.append(Order("EMERALDS", passive_ask, -sell_capacity))
+
+        return orders
