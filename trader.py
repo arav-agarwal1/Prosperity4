@@ -80,6 +80,7 @@ class Trader:
             tm_pos = state.position.get("TOMATOES", 0)
             orders, memory = self._trade_tomatoes(
                 state.order_depths["TOMATOES"], tm_pos, memory,
+                state.market_trades.get("TOMATOES", []),
             )
             result["TOMATOES"] = clamp_orders(orders, tm_pos, TOMATOES_LIMIT)
 
@@ -126,7 +127,8 @@ class Trader:
     # ── TOMATOES: fast EMA + inventory skew ──────────────────────────────────
 
     def _trade_tomatoes(
-        self, od: OrderDepth, position: int, memory: dict
+        self, od: OrderDepth, position: int, memory: dict,
+        market_trades: list = [],
     ) -> tuple[list[Order], dict]:
 
         # Need at least one bid and one ask to compute a mid price.
@@ -135,7 +137,18 @@ class Trader:
 
         best_bid = max(od.buy_orders)
         best_ask = min(od.sell_orders)
-        mid_price = (best_bid + best_ask) / 2
+
+        # SIGNAL 1 — Volume-Weighted Mid Price (VWMP).
+        # Weights best_bid/ask by the opposing side's volume:
+        #   more ask volume → market absorbing buys → price pressure upward
+        #   more bid volume → market absorbing sells → price pressure downward
+        bid_vol = sum(od.buy_orders.values())
+        ask_vol = sum(abs(v) for v in od.sell_orders.values())
+        total_vol = bid_vol + ask_vol
+        if total_vol > 0:
+            mid_price = (best_bid * ask_vol + best_ask * bid_vol) / total_vol
+        else:
+            mid_price = (best_bid + best_ask) / 2
 
         # STEP 1 — update EMA.
         # On the very first iteration traderData is empty, so memory has no
@@ -149,7 +162,22 @@ class Trader:
         #   long  (+pos) → shift down → we become more eager to sell
         #   short (-pos) → shift up   → we become more eager to buy
         # This prevents getting stuck in a large losing position.
-        skewed_fair = round(ema - position * TOMATOES_INV_SKEW)
+
+        # SIGNAL 3 — Trade Flow momentum.
+        # Net signed volume from market_trades this tick:
+        #   buyer present  → buy-initiated trade → bullish  (+qty)
+        #   seller present → sell-initiated trade → bearish (-qty)
+        # Exponentially smoothed to reduce noise; scaled by 0.5 to
+        # shift skewed_fair slightly toward momentum direction.
+        net_flow = sum(
+            t.quantity if t.buyer else -t.quantity
+            for t in market_trades
+        )
+        prev_flow = memory.get("trade_flow", 0.0)
+        smooth_flow = 0.3 * net_flow + 0.7 * prev_flow
+        memory["trade_flow"] = smooth_flow
+
+        skewed_fair = round(ema - position * TOMATOES_INV_SKEW + smooth_flow * 0.5)
 
         # How many units we can still buy / sell (same pattern as EMERALDS).
         buy_capacity  = max(0, TOMATOES_LIMIT - position)
