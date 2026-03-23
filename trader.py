@@ -54,9 +54,15 @@ class Trader:
     def _trade_emeralds(self, od: OrderDepth, position: int) -> list[Order]:
         orders: list[Order] = []
 
-        # How much room do we have to buy / sell before hitting the position limit?
-        buy_capacity  = EMERALDS_LIMIT - position
-        sell_capacity = EMERALDS_LIMIT + position   # positive even when position < 0
+        # Capacity = how many units we can still buy (or sell) before hitting ±LIMIT.
+        # Invariant: sum(buy qtys) <= buy_capacity  → position + total_buy  <= +LIMIT
+        #            sum(sell qtys) <= sell_capacity → position - total_sell >= -LIMIT
+        # Both capacities share a single counter that aggressive orders deduct from
+        # first; the passive order then uses whatever is left.  This guarantees the
+        # exchange pre-check never rejects either side.
+        # max(0, ...) is a defensive clamp in case position somehow exceeds the limit.
+        buy_capacity  = max(0, EMERALDS_LIMIT - position)
+        sell_capacity = max(0, EMERALDS_LIMIT + position)
 
         # Aggressive buys: take every ask BELOW fair value
         for ask_price in sorted(od.sell_orders):        # cheapest first
@@ -120,8 +126,11 @@ class Trader:
         )
 
         # ── Position capacity ──────────────────────────────────────────────
-        buy_capacity  = TOMATOES_LIMIT - position
-        sell_capacity = TOMATOES_LIMIT + position
+        # Same invariant as EMERALDS: aggressive orders draw down first,
+        # passive order gets the remainder.  Total buy (or sell) across ALL
+        # orders in this tick is guaranteed <= capacity by construction.
+        buy_capacity  = max(0, TOMATOES_LIMIT - position)
+        sell_capacity = max(0, TOMATOES_LIMIT + position)
 
         # ── Aggressive buys: take every ask below the EMA ─────────────────
         # If the market is offering below our estimate of fair value, buy it.
