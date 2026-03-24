@@ -4,15 +4,15 @@ from datamodel import OrderDepth, TradingState, Order
 
 # ── Shared constants ──────────────────────────────────────────────────────────
 LIMIT      = 50
-SOFT_LIMIT = 25    # start clearing inventory above |position| = 25
+SOFT_LIMIT = 30    # start clearing above |position| = this
 CLEAR_QTY  = 20    # clear up to 20 units per tick
 
 # ── EMERALDS ──────────────────────────────────────────────────────────────────
 EM_FAIR = 10_000.0
-EM_SKEW = 1.0      # inventory skew factor
+EM_SKEW = 2.0      # inventory skew factor
 
 # ── TOMATOES ──────────────────────────────────────────────────────────────────
-TM_SKEW = 0.5      # inventory skew factor
+TM_SKEW = 1.0      # inventory skew factor
 
 
 def clamp_orders(orders: List[Order], position: int, limit: int) -> List[Order]:
@@ -121,8 +121,8 @@ class Trader:
 
         penny_bid = min(best_bid + 1, fair_px - 1) - skew
         penny_ask = max(best_ask - 1, fair_px + 1) - skew
-        wide_bid  = fair_px - 4 - skew
-        wide_ask  = fair_px + 4 - skew
+        wide_bid  = fair_px - 5 - skew
+        wide_ask  = fair_px + 5 - skew
 
         if buy_cap > 0:
             penny_qty = max(1, int(buy_cap * 0.6))
@@ -200,8 +200,8 @@ class Trader:
 
         penny_bid = min(best_bid + 1, fair_px - 1) - skew
         penny_ask = max(best_ask - 1, fair_px + 1) - skew
-        wide_bid  = fair_px - 3 - skew
-        wide_ask  = fair_px + 3 - skew
+        wide_bid  = fair_px - 4 - skew
+        wide_ask  = fair_px + 4 - skew
 
         if buy_cap > 0:
             penny_qty = max(1, int(buy_cap * 0.6))
