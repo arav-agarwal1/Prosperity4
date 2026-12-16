@@ -433,7 +433,7 @@ def _print_advice(
         elif pnl < 0:
             advice.append(
                 "  ⚠  Negative PnL on EMERALDS — fair value may be slightly off.\n"
-                "     Try widening EMERALDS_PASSIVE_SPREAD from 2 → 3 so resting\n"
+                "     Try widening EM_PASSIVE_SPREAD so resting\n"
                 "     orders capture more edge."
             )
         else:
@@ -443,7 +443,7 @@ def _print_advice(
         if pnl <= 0 and fills == 0:
             advice.append(
                 "  ⚠  No fills and flat/negative PnL.\n"
-                "     EMA may be too slow — try decreasing TOMATOES_PERIOD (20 → 10)."
+                "     EMA may be too slow — try decreasing TM_EMA_PERIOD."
             )
         elif mtm != 0 and abs(mtm) > abs(cash) * 0.5:
             advice.append(
@@ -458,7 +458,7 @@ def _print_advice(
                 f"  ⚠  Position nearly hit the ±{limit} limit "
                 f"(max_long={max_long}, max_short={max_short}).\n"
                 "     The EMA is chasing the trend aggressively.  Options:\n"
-                "       • Increase TOMATOES_PERIOD (20 → 30) to slow the EMA.\n"
+                "       • Increase TM_EMA_PERIOD to slow the EMA.\n"
                 "       • Scale order quantity as position grows (reduce size near limit)."
             )
         if rejects["buy"] > 0 or rejects["sell"] > 0:
@@ -470,7 +470,7 @@ def _print_advice(
             )
         if pnl > 0 and fills > 0:
             advice.append(f"  ✓  Profitable ({pnl:+.0f} over {fills} fills).  "
-                          "Consider tightening TOMATOES_PASSIVE_SPREAD from 1 → 0\n"
+                          "Consider tightening TM_PASSIVE_SPREAD\n"
                           "     (quote at the EMA itself) for more fills.")
 
     for line in advice:

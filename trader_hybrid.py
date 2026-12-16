@@ -1,6 +1,6 @@
 # trader_hybrid.py
 #
-# Design: HYBRID of baseline A + baseline B
+# Design: HYBRID of two earlier versions, baseline A and baseline B
 #
 # EMERALDS  — baseline A logic verbatim: fixed fair 10000, take + one passive each side.
 #

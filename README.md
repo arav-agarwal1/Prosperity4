@@ -19,9 +19,9 @@ The header of `trader.py` explains how the final version combines the pricing en
 | `trader_hybrid.py` | Named snapshot of the same hybrid design |
 | `datamodel.py` | Local copy of the competition's data classes (`OrderDepth`, `TradingState`, `Order`) |
 | `backtester.py` | Local backtester that reproduces the exchange's matching rules (see below) |
-| `tune.py`, `sweep.py` | Parameter sweeps over both data days; they print ranked tables and patch the best values into `trader.py` |
+| `tune.py`, `sweep.py` | Parameter sweeps written for earlier versions of the trader (they target older parameter names, so their auto-patch step does not apply to the current `trader.py`) |
 | `analysis.py` | Exploratory analysis of the round's data; writes the `plot_*.png` charts |
-| `tuning_results.md` | Results and notes from the sweeps |
+| `tuning_results.md` | Sweep notes from an early version; the final parameters are in `trader.py` |
 | `data/` | Tutorial-round price and trade history (days -2 and -1) |
 
 ## Backtester
@@ -41,7 +41,6 @@ It cannot simulate other participants crossing your resting quotes, so passive m
 pip install numpy pandas matplotlib
 python backtester.py                 # backtest trader.py on round 0, days -2 and -1
 python backtester.py --no-plot --quiet
-python tune.py                       # sweep parameters and patch trader.py
 python analysis.py                   # regenerate the analysis plots
 ```
 

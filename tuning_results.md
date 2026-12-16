@@ -1,3 +1,5 @@
+> Historical notes from an early version of the trader. The final submitted parameters are the `EM_*` / `TM_*` constants in `trader.py`.
+
 # Parameter Tuning Results — Tutorial Round (days -2, -1)
 
 ## EMERALDS
